@@ -1,30 +1,43 @@
 import SwiftUI
 import AppKit
 import OpenNotchyCore
-import IslandShell
-import MediaAudioModule
-import ProductivityModule
-import DevAIToolsModule
-import FaceUnlockModule
+
+@MainActor
+final class OpenNotchyAppDelegate: NSObject, NSApplicationDelegate {
+    let coordinator = AppCoordinator()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        coordinator.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        coordinator.stop()
+    }
+}
 
 @main
 struct OpenNotchyApp: App {
-    @StateObject private var islandState = IslandState()
-    @StateObject private var settingsStore = SettingsStore()
+    @NSApplicationDelegateAdaptor(OpenNotchyAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         MenuBarExtra("OpenNotchy", systemImage: "menubar.dock.rectangle") {
-            Button("Toggle Island") {
-                if islandState.mode == .expanded {
-                    islandState.collapse(force: true)
-                } else {
-                    islandState.expand()
+            Button("Toggle Dynamic Island") {
+                appDelegate.coordinator.toggleIsland()
+            }
+            Divider()
+            ForEach(NotchTab.allCases) { tab in
+                Button {
+                    appDelegate.coordinator.openTab(tab)
+                } label: {
+                    Label(tab.title, systemImage: tab.systemImage)
                 }
             }
             Divider()
             Button("Quit OpenNotchy") {
                 NSApplication.shared.terminate(nil)
             }
+            .keyboardShortcut("q")
         }
     }
 }
