@@ -61,7 +61,7 @@ public struct NotchSilhouetteShape: Shape {
 
 /// Fluid Liquid Glass Dynamic Island container morphing between collapsed, peek, HUD, and expanded modes.
 public struct IslandShellView<Content: View>: View {
-    private static let morphSpring: Animation = .spring(response: 0.28, dampingFraction: 0.84)
+    private static var morphSpring: Animation { .spring(response: 0.28, dampingFraction: 0.84) }
 
     @ObservedObject public var islandState: IslandState
     @ObservedObject public var settingsStore: SettingsStore

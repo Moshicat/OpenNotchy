@@ -97,21 +97,52 @@ public final class MediaRemoteBridge: @unchecked Sendable {
         unregisterNotificationsFn?()
     }
 
-    public func fetchNowPlayingInfo(on queue: DispatchQueue = .main) async -> [String: Any]? {
+    private final class OneShotContinuation<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Never>?
+
+        init(_ continuation: CheckedContinuation<T, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(returning value: T) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(returning: value)
+        }
+    }
+
+    public func fetchNowPlayingInfo(
+        on queue: DispatchQueue = .main,
+        timeout: TimeInterval = 1.5
+    ) async -> [String: Any]? {
         guard let fn = getNowPlayingInfoFn else { return nil }
         return await withCheckedContinuation { continuation in
+            let box = OneShotContinuation<[String: Any]?>(continuation)
+            queue.asyncAfter(deadline: .now() + max(0.1, timeout)) {
+                box.resume(returning: nil)
+            }
             fn(queue) { cfDict in
                 let dict = cfDict as? [String: Any]
-                continuation.resume(returning: dict)
+                box.resume(returning: dict)
             }
         }
     }
 
-    public func fetchIsPlaying(on queue: DispatchQueue = .main) async -> Bool? {
+    public func fetchIsPlaying(
+        on queue: DispatchQueue = .main,
+        timeout: TimeInterval = 1.5
+    ) async -> Bool? {
         guard let fn = getIsPlayingFn else { return nil }
         return await withCheckedContinuation { continuation in
+            let box = OneShotContinuation<Bool?>(continuation)
+            queue.asyncAfter(deadline: .now() + max(0.1, timeout)) {
+                box.resume(returning: nil)
+            }
             fn(queue) { flag in
-                continuation.resume(returning: flag != 0)
+                box.resume(returning: flag != 0)
             }
         }
     }
