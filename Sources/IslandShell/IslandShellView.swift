@@ -61,6 +61,8 @@ public struct NotchSilhouetteShape: Shape {
 
 /// Fluid Liquid Glass Dynamic Island container morphing between collapsed, peek, HUD, and expanded modes.
 public struct IslandShellView<Content: View>: View {
+    private static let morphSpring: Animation = .spring(response: 0.28, dampingFraction: 0.84)
+
     @ObservedObject public var islandState: IslandState
     @ObservedObject public var settingsStore: SettingsStore
     public let placement: ResolvedPlacement
@@ -118,12 +120,9 @@ public struct IslandShellView<Content: View>: View {
                     }
                 }
                 .padding(.top, topOffsetWithinPanel)
+                .animation(Self.morphSpring, value: islandState.mode)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(NotchTheme.springAnimation, value: islandState.mode)
-        .animation(NotchTheme.quickSpring, value: islandState.primaryLiveActivity)
-        .animation(NotchTheme.quickSpring, value: islandState.activeHUD)
-        .animation(NotchTheme.quickSpring, value: islandState.activeTab)
     }
 
     @ViewBuilder
@@ -161,12 +160,7 @@ public struct IslandShellView<Content: View>: View {
                 )
                 .allowsHitTesting(false)
         }
-        .shadow(
-            color: Color.black.opacity(islandState.mode == .collapsed ? 0.32 : 0.52),
-            radius: islandState.mode == .expanded ? 18 : 10,
-            x: 0,
-            y: islandState.mode == .expanded ? 10 : 4
-        )
+        .shadow(color: Color.black.opacity(0.32), radius: 6, x: 0, y: 3)
     }
 
     @ViewBuilder
@@ -207,7 +201,7 @@ public struct IslandShellView<Content: View>: View {
                 }
                 .padding(.leading, placement == .hardwareNotch ? 16 : 12)
 
-                Spacer(minLength: 12)
+                Spacer(minLength: placement == .hardwareNotch ? notchClearanceWidth + 12 : 12)
 
                 HStack(spacing: 5) {
                     if let badge = activity.badgeText, !badge.isEmpty {
@@ -257,96 +251,104 @@ public struct IslandShellView<Content: View>: View {
     // MARK: - Peek Mode
 
     private var peekView: some View {
-        HStack(spacing: 12) {
-            if let activity = islandState.primaryLiveActivity {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(NotchTheme.cardSurface)
-                    Image(systemName: activity.systemImage)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(NotchTheme.accentBlue)
-                }
-                .frame(width: 34, height: 34)
+        VStack(spacing: 0) {
+            if notchTopInset > 0 {
+                Color.clear
+                    .frame(height: notchTopInset)
+            }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(activity.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(NotchTheme.primaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+            HStack(spacing: 12) {
+                if let activity = islandState.primaryLiveActivity {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(NotchTheme.cardSurface)
+                        Image(systemName: activity.systemImage)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(NotchTheme.accentBlue)
+                    }
+                    .frame(width: 34, height: 34)
 
-                        if let badge = activity.badgeText, !badge.isEmpty {
-                            Text(badge)
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .foregroundColor(NotchTheme.accentBlue)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(activity.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(NotchTheme.primaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+
+                            if let badge = activity.badgeText, !badge.isEmpty {
+                                Text(badge)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .foregroundColor(NotchTheme.accentBlue)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule().fill(NotchTheme.accentBlue.opacity(0.18))
+                                    )
+                            }
+                        }
+
+                        if let subtitle = activity.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 11))
+                                .foregroundColor(NotchTheme.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        } else if let progress = activity.progress {
+                            liquidProgressBar(progress: progress, accent: NotchTheme.accentBlue)
+                                .frame(height: 4)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.down.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(NotchTheme.tertiaryText)
+                } else {
+                    HStack(spacing: 8) {
+                        ForEach(NotchTab.allCases) { tab in
+                            Button {
+                                if let onTapCollapsed {
+                                    onTapCollapsed(tab)
+                                } else {
+                                    islandState.expand(to: tab)
+                                }
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Image(systemName: tab.systemImage)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(
+                                            islandState.activeTab == tab
+                                                ? NotchTheme.primaryText
+                                                : NotchTheme.secondaryText
+                                        )
+                                    Text(tab.title)
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundColor(NotchTheme.tertiaryText)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
                                 .background(
-                                    Capsule().fill(NotchTheme.accentBlue.opacity(0.18))
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(
+                                            islandState.activeTab == tab
+                                                ? NotchTheme.cardSurface
+                                                : Color.clear
+                                        )
                                 )
-                        }
-                    }
-
-                    if let subtitle = activity.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundColor(NotchTheme.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    } else if let progress = activity.progress {
-                        liquidProgressBar(progress: progress, accent: NotchTheme.accentBlue)
-                            .frame(height: 4)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                Image(systemName: "chevron.down.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundColor(NotchTheme.tertiaryText)
-            } else {
-                HStack(spacing: 8) {
-                    ForEach(NotchTab.allCases) { tab in
-                        Button {
-                            if let onTapCollapsed {
-                                onTapCollapsed(tab)
-                            } else {
-                                islandState.expand(to: tab)
                             }
-                        } label: {
-                            VStack(spacing: 3) {
-                                Image(systemName: tab.systemImage)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundColor(
-                                        islandState.activeTab == tab
-                                            ? NotchTheme.primaryText
-                                            : NotchTheme.secondaryText
-                                    )
-                                Text(tab.title)
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundColor(NotchTheme.tertiaryText)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(
-                                        islandState.activeTab == tab
-                                            ? NotchTheme.cardSurface
-                                            : Color.clear
-                                    )
-                            )
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, horizontalContentPadding)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, horizontalContentPadding)
-        .padding(.top, placement == .hardwareNotch ? 8 : 6)
-        .padding(.bottom, 8)
     }
 
     // MARK: - HUD Mode
@@ -355,39 +357,48 @@ public struct IslandShellView<Content: View>: View {
         Group {
             if let hud = islandState.activeHUD {
                 let accent = hudAccentColor(for: hud)
-                HStack(spacing: 10) {
-                    Image(systemName: hud.systemImage)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(hud.isMuted ? NotchTheme.accentRed : accent)
-                        .frame(width: 20)
+                VStack(spacing: 0) {
+                    if notchTopInset > 0 {
+                        Color.clear
+                            .frame(height: notchTopInset)
+                    }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(hud.title)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(NotchTheme.primaryText)
-                                .lineLimit(1)
+                    HStack(spacing: 10) {
+                        Image(systemName: hud.systemImage)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(hud.isMuted ? NotchTheme.accentRed : accent)
+                            .frame(width: 20)
 
-                            Spacer(minLength: 4)
-
-                            if let subtitle = hud.subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                                    .foregroundColor(NotchTheme.secondaryText)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(hud.title)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(NotchTheme.primaryText)
                                     .lineLimit(1)
+
+                                Spacer(minLength: 4)
+
+                                if let subtitle = hud.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                                        .foregroundColor(NotchTheme.secondaryText)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            if let progress = hud.progress {
+                                liquidProgressBar(
+                                    progress: hud.isMuted ? 0 : progress,
+                                    accent: hud.isMuted ? NotchTheme.accentRed : accent
+                                )
+                                .frame(height: 5)
                             }
                         }
-
-                        if let progress = hud.progress {
-                            liquidProgressBar(
-                                progress: hud.isMuted ? 0 : progress,
-                                accent: hud.isMuted ? NotchTheme.accentRed : accent
-                            )
-                            .frame(height: 5)
-                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, horizontalContentPadding)
+                    .padding(.vertical, 6)
                 }
-                .padding(.horizontal, horizontalContentPadding)
             } else {
                 collapsedView
             }
@@ -398,9 +409,14 @@ public struct IslandShellView<Content: View>: View {
 
     private var expandedView: some View {
         VStack(spacing: 0) {
+            if notchTopInset > 0 {
+                Color.clear
+                    .frame(height: notchTopInset)
+            }
+
             expandedHeaderBar
                 .padding(.horizontal, horizontalContentPadding)
-                .padding(.top, placement == .hardwareNotch ? 12 : 10)
+                .padding(.top, placement == .hardwareNotch ? 6 : 10)
                 .padding(.bottom, 8)
 
             Rectangle()
@@ -544,6 +560,16 @@ public struct IslandShellView<Content: View>: View {
         placement == .hardwareNotch ? 20 : 14
     }
 
+    private var notchTopInset: CGFloat {
+        guard placement == .hardwareNotch else { return 0 }
+        return layout?.hardwareNotchHeight ?? 34
+    }
+
+    private var notchClearanceWidth: CGFloat {
+        guard placement == .hardwareNotch else { return 0 }
+        return layout?.hardwareNotchWidth ?? 185
+    }
+
     private var topEarRadius: CGFloat {
         switch islandState.mode {
         case .collapsed: return 8
@@ -582,17 +608,17 @@ public struct IslandShellView<Content: View>: View {
         case .peek:
             return CGSize(
                 width: NotchGeometry.basePeekSize.width * scale,
-                height: NotchGeometry.basePeekSize.height * scale
+                height: (NotchGeometry.basePeekSize.height * scale) + notchTopInset
             )
         case .hud:
             return CGSize(
                 width: NotchGeometry.baseHUDSize.width * scale,
-                height: NotchGeometry.baseHUDSize.height * scale
+                height: (NotchGeometry.baseHUDSize.height * scale) + notchTopInset
             )
         case .expanded:
             return CGSize(
                 width: NotchGeometry.baseExpandedSize.width * scale,
-                height: NotchGeometry.baseExpandedSize.height * scale
+                height: (NotchGeometry.baseExpandedSize.height * scale) + notchTopInset
             )
         }
     }

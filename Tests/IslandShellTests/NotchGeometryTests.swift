@@ -82,7 +82,24 @@ final class NotchGeometryTests: XCTestCase {
 
         XCTAssertEqual(layout.collapsedRect.width, 180, accuracy: 1.0)
         XCTAssertEqual(layout.collapsedRect.height, 37, accuracy: 1.0)
-        XCTAssertGreaterThan(layout.collapsedWithActivityRect.width, layout.collapsedRect.width)
+        XCTAssertEqual(layout.hardwareNotchHeight, 37, accuracy: 1.0)
+        XCTAssertEqual(layout.hardwareNotchWidth, 185, accuracy: 1.0)
+        XCTAssertEqual(
+            layout.peekRect.height,
+            NotchGeometry.basePeekSize.height + layout.hardwareNotchHeight,
+            accuracy: 1.0
+        )
+        XCTAssertEqual(
+            layout.hudRect.height,
+            NotchGeometry.baseHUDSize.height + layout.hardwareNotchHeight,
+            accuracy: 1.0
+        )
+        XCTAssertEqual(
+            layout.expandedRect.height,
+            NotchGeometry.baseExpandedSize.height + layout.hardwareNotchHeight,
+            accuracy: 1.0
+        )
+        XCTAssertGreaterThan(layout.collapsedWithActivityRect.width, layout.hardwareNotchWidth)
         XCTAssertGreaterThan(layout.peekRect.width, layout.collapsedRect.width)
         XCTAssertGreaterThan(layout.expandedRect.width, layout.peekRect.width)
         XCTAssertGreaterThan(layout.expandedRect.height, layout.peekRect.height)
@@ -104,11 +121,53 @@ final class NotchGeometryTests: XCTestCase {
         )
 
         XCTAssertEqual(layout.placement, .floatingPill)
+        XCTAssertEqual(layout.hardwareNotchHeight, 0, accuracy: 0.001)
+        XCTAssertEqual(layout.hardwareNotchWidth, 0, accuracy: 0.001)
+        XCTAssertEqual(layout.peekRect.height, NotchGeometry.basePeekSize.height, accuracy: 1.0)
+        XCTAssertEqual(layout.hudRect.height, NotchGeometry.baseHUDSize.height, accuracy: 1.0)
+        XCTAssertEqual(layout.expandedRect.height, NotchGeometry.baseExpandedSize.height, accuracy: 1.0)
         let expectedTopY = metrics.visibleFrame.maxY - NotchGeometry.floatingPillTopMargin
         XCTAssertEqual(layout.floatingPillRect.maxY, expectedTopY, accuracy: 1.0)
         XCTAssertEqual(layout.collapsedRect, layout.floatingPillRect)
         XCTAssertEqual(layout.expandedRect.maxY, expectedTopY, accuracy: 1.0)
         XCTAssertEqual(layout.expandedRect.midX, metrics.frame.midX, accuracy: 1.0)
+    }
+
+    func testHardwareNotchMinimumSafeAreaInsetAndFloatingPillOverride() {
+        let shortNotchMetrics = ScreenMetrics(
+            frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 870),
+            safeAreaTopInset: 30,
+            auxiliaryTopLeftArea: CGRect(x: 0, y: 870, width: 635, height: 30),
+            auxiliaryTopRightArea: CGRect(x: 805, y: 870, width: 635, height: 30)
+        )
+
+        let notchLayout = NotchGeometry.computeLayout(
+            for: shortNotchMetrics,
+            placementStyle: .automatic,
+            islandScale: 1.0
+        )
+        XCTAssertEqual(notchLayout.hardwareNotchHeight, 34, accuracy: 0.001)
+        XCTAssertEqual(notchLayout.hardwareNotchWidth, 185, accuracy: 0.001)
+        XCTAssertEqual(
+            notchLayout.expandedRect.height,
+            NotchGeometry.baseExpandedSize.height + 34,
+            accuracy: 1.0
+        )
+
+        let floatingOverride = NotchGeometry.computeLayout(
+            for: shortNotchMetrics,
+            placementStyle: .floatingPill,
+            islandScale: 1.0
+        )
+        XCTAssertEqual(floatingOverride.placement, .floatingPill)
+        XCTAssertEqual(floatingOverride.hardwareNotchHeight, 0, accuracy: 0.001)
+        XCTAssertEqual(floatingOverride.hardwareNotchWidth, 0, accuracy: 0.001)
+        XCTAssertEqual(
+            floatingOverride.expandedRect.height,
+            NotchGeometry.baseExpandedSize.height,
+            accuracy: 1.0
+        )
     }
 
     func testIslandScaleAdjustsDimensionsAndClampsExtremes() {
