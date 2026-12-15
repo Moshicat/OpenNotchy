@@ -177,16 +177,18 @@ public final class FaceUnlockCoordinator: ObservableObject {
 
         self.requireLiveness = userDefaults.object(forKey: PrefKeys.requireLiveness) as? Bool ?? true
 
+        let initialChallenge: LivenessChallenge
         if let rawChallenge = userDefaults.string(forKey: PrefKeys.livenessChallenge),
            let parsed = LivenessChallenge(rawValue: rawChallenge) {
-            self.livenessChallenge = parsed
+            initialChallenge = parsed
         } else {
-            self.livenessChallenge = .blinkOrHeadTurn
+            initialChallenge = .blinkOrHeadTurn
         }
+        self.livenessChallenge = initialChallenge
 
         self.autoVerifyOnWake = userDefaults.object(forKey: PrefKeys.autoVerifyOnWake) as? Bool ?? true
         self.livenessDetector = LivenessDetector(
-            configuration: LivenessConfiguration(challenge: self.livenessChallenge)
+            configuration: LivenessConfiguration(challenge: initialChallenge)
         )
 
         self.enrolledProfile = Self.loadProfile(from: secureStore, service: serviceName)
