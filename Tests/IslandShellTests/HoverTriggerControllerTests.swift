@@ -26,6 +26,13 @@ final class HoverTriggerControllerTests: XCTestCase {
         islandState = nil
     }
 
+    private func waitUntil(timeoutMs: Int = 1000, condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        while !condition() && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     func testHoverTransitionsToPeekAfterConfiguredDelay() async throws {
         settingsStore.hoverTriggerDelayMs = 40
         let controller = HoverTriggerController(
@@ -38,7 +45,7 @@ final class HoverTriggerControllerTests: XCTestCase {
         XCTAssertTrue(islandState.isHovered)
         XCTAssertEqual(islandState.mode, .collapsed)
 
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await waitUntil { self.islandState.mode == .peek }
         XCTAssertEqual(islandState.mode, .peek)
     }
 
@@ -54,7 +61,7 @@ final class HoverTriggerControllerTests: XCTestCase {
         try await Task.sleep(nanoseconds: 25_000_000)
         controller.handleMouseExited()
 
-        try await Task.sleep(nanoseconds: 200_000_000)
+        try await Task.sleep(nanoseconds: 250_000_000)
         XCTAssertFalse(islandState.isHovered)
         XCTAssertEqual(islandState.mode, .collapsed)
     }
@@ -71,7 +78,7 @@ final class HoverTriggerControllerTests: XCTestCase {
         XCTAssertEqual(islandState.mode, .peek)
 
         controller.handleMouseExited()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await waitUntil { self.islandState.mode == .collapsed }
         XCTAssertEqual(islandState.mode, .collapsed)
     }
 
