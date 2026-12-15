@@ -246,7 +246,7 @@ public final class NowPlayingService: ObservableObject {
         await refresh()
     }
 
-    public static func isAutomationDenied(_ stderr: String) -> Bool {
+    public nonisolated static func isAutomationDenied(_ stderr: String) -> Bool {
         stderr.contains("-1743") || stderr.localizedCaseInsensitiveContains("not authorized to send apple events")
     }
 

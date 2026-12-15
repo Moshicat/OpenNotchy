@@ -17,7 +17,7 @@ public final class NotchWindowController<Content: View>: NSWindowController {
     private var preferredScreen: NSScreen?
     private var pointerInsideActiveIsland: Bool = false
     private var lastOutsideMoveCheckUptime: TimeInterval = 0
-    private static let outsideMoveThrottleInterval: TimeInterval = 1.0 / 45.0
+    private static var outsideMoveThrottleInterval: TimeInterval { 1.0 / 45.0 }
 
     public var currentLayout: NotchLayoutMetrics {
         layoutStore.layout
