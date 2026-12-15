@@ -13,6 +13,9 @@ final class AppCoordinator: ObservableObject {
     let settingsStore: SettingsStore
     let systemHUDMonitor: SystemHUDMonitor
 
+    // Media & Audio
+    let nowPlayingService: NowPlayingService
+
     // Productivity
     let pomodoroService: PomodoroTimerService
     let keepAwakeService: KeepAwakeService
@@ -38,6 +41,8 @@ final class AppCoordinator: ObservableObject {
         self.islandState = islandState
         self.settingsStore = settingsStore
         self.systemHUDMonitor = SystemHUDMonitor(islandState: islandState, settingsStore: settingsStore)
+
+        self.nowPlayingService = NowPlayingService(islandState: islandState)
 
         self.pomodoroService = PomodoroTimerService(islandState: islandState)
         self.keepAwakeService = KeepAwakeService(islandState: islandState)
@@ -67,6 +72,9 @@ final class AppCoordinator: ObservableObject {
         controller.showIsland()
 
         systemHUDMonitor.start()
+        if settingsStore.enableNowPlaying {
+            nowPlayingService.start()
+        }
         aiUsageService.startPolling()
         agentApprovalsService.startServer()
         systemStatsService.startMonitoring()
@@ -78,6 +86,7 @@ final class AppCoordinator: ObservableObject {
 
     func stop() {
         systemHUDMonitor.stop()
+        nowPlayingService.stop()
         aiUsageService.stopPolling()
         agentApprovalsService.stopServer()
         systemStatsService.stopMonitoring()
@@ -106,7 +115,8 @@ struct OpenNotchyTabContentView: View {
             case .media:
                 MediaAudioDashboardView(
                     islandState: coordinator.islandState,
-                    settings: coordinator.settingsStore
+                    settings: coordinator.settingsStore,
+                    nowPlayingService: coordinator.nowPlayingService
                 )
             case .productivity:
                 ProductivityDashboardView(
