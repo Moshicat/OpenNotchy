@@ -115,4 +115,46 @@ final class NowPlayingTests: XCTestCase {
         XCTAssertEqual(track.position, 0)
         XCTAssertEqual(track.playbackRate, 2)
     }
+
+    func testMediaRemoteDictionaryParsingAndTimestampInterpolation() {
+        let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = baseDate.addingTimeInterval(10)
+        let artworkBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        let info: [String: Any] = [
+            MediaRemoteBridge.InfoKey.title: "Midnight City",
+            MediaRemoteBridge.InfoKey.artist: "M83",
+            MediaRemoteBridge.InfoKey.album: "Hurry Up, We're Dreaming",
+            MediaRemoteBridge.InfoKey.duration: 243.0,
+            MediaRemoteBridge.InfoKey.elapsedTime: 30.0,
+            MediaRemoteBridge.InfoKey.playbackRate: 1.0,
+            MediaRemoteBridge.InfoKey.artworkData: artworkBytes,
+            MediaRemoteBridge.InfoKey.timestamp: baseDate,
+            MediaRemoteBridge.InfoKey.uniqueIdentifier: 98765
+        ]
+
+        let track = MediaRemoteBridge.parseNowPlayingInfo(info, now: now)
+        XCTAssertEqual(track?.id, "mr:98765")
+        XCTAssertEqual(track?.title, "Midnight City")
+        XCTAssertEqual(track?.artist, "M83")
+        XCTAssertEqual(track?.album, "Hurry Up, We're Dreaming")
+        XCTAssertEqual(track?.duration, 243.0)
+        XCTAssertEqual(track?.position ?? -1, 40.0, accuracy: 0.001)
+        XCTAssertEqual(track?.isPlaying, true)
+        XCTAssertEqual(track?.artworkData, artworkBytes)
+        XCTAssertEqual(track?.isFromMediaRemote, true)
+
+        let paused = MediaRemoteBridge.parseNowPlayingInfo(info, isPlayingOverride: false, now: now)
+        XCTAssertEqual(paused?.isPlaying, false)
+        XCTAssertEqual(paused?.position ?? -1, 30.0, accuracy: 0.001)
+    }
+
+    func testMediaRemoteDictionaryRejectsEmptyTitle() {
+        XCTAssertNil(MediaRemoteBridge.parseNowPlayingInfo([:]))
+        XCTAssertNil(MediaRemoteBridge.parseNowPlayingInfo([MediaRemoteBridge.InfoKey.title: "   "]))
+    }
+
+    func testAutomationDeniedDetection() {
+        XCTAssertTrue(NowPlayingService.isAutomationDenied("execution error: Not authorized to send Apple events to Music. (-1743)"))
+        XCTAssertFalse(NowPlayingService.isAutomationDenied("Music got an error: Can't get current track."))
+    }
 }

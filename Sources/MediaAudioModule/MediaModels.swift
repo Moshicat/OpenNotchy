@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MediaSource: String, CaseIterable, Sendable {
-    case music, spotify, safari, chrome, brave, edge, vivaldi
+    case music, spotify, safari, chrome, brave, edge, vivaldi, system
 
     public var applicationName: String {
         switch self {
@@ -12,6 +12,7 @@ public enum MediaSource: String, CaseIterable, Sendable {
         case .brave: return "Brave Browser"
         case .edge: return "Microsoft Edge"
         case .vivaldi: return "Vivaldi"
+        case .system: return "Now Playing"
         }
     }
 
@@ -24,10 +25,21 @@ public enum MediaSource: String, CaseIterable, Sendable {
         case .brave: return "com.brave.Browser"
         case .edge: return "com.microsoft.edgemac"
         case .vivaldi: return "com.vivaldi.Vivaldi"
+        case .system: return ""
         }
     }
 
-    public var isBrowser: Bool { self != .music && self != .spotify }
+    public var isBrowser: Bool {
+        switch self {
+        case .safari, .chrome, .brave, .edge, .vivaldi: return true
+        case .music, .spotify, .system: return false
+        }
+    }
+
+    public static func from(bundleIdentifier: String?) -> MediaSource {
+        guard let bundleIdentifier, !bundleIdentifier.isEmpty else { return .system }
+        return Self.allCases.first(where: { $0.bundleIdentifier == bundleIdentifier }) ?? .system
+    }
 }
 
 public enum MediaRepeatMode: String, CaseIterable, Sendable {
@@ -44,20 +56,30 @@ public struct NowPlayingTrack: Equatable, Sendable, Identifiable {
     public var isPlaying: Bool
     public var source: MediaSource
     public var artworkURL: URL?
+    public var artworkData: Data?
     public var playbackRate: Double
     public var isShuffled: Bool
     public var repeatMode: MediaRepeatMode
     public var isFavorite: Bool
     public var browserTabIndex: Int?
     public var browserWindowID: Int?
+    public var appName: String?
+    public var isFromMediaRemote: Bool
+
+    public var displaySourceName: String {
+        if let appName, !appName.isEmpty { return appName }
+        return source.applicationName
+    }
 
     public init(id: String, title: String, artist: String = "", album: String = "",
                 duration: TimeInterval = 0, position: TimeInterval = 0,
                 isPlaying: Bool = false, source: MediaSource = .music,
-                artworkURL: URL? = nil, playbackRate: Double = 1,
+                artworkURL: URL? = nil, artworkData: Data? = nil,
+                playbackRate: Double = 1,
                 isShuffled: Bool = false, repeatMode: MediaRepeatMode = .off,
                 isFavorite: Bool = false, browserTabIndex: Int? = nil,
-                browserWindowID: Int? = nil) {
+                browserWindowID: Int? = nil, appName: String? = nil,
+                isFromMediaRemote: Bool = false) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -67,12 +89,15 @@ public struct NowPlayingTrack: Equatable, Sendable, Identifiable {
         self.isPlaying = isPlaying
         self.source = source
         self.artworkURL = artworkURL
+        self.artworkData = artworkData
         self.playbackRate = playbackRate.isFinite ? min(2, max(0.5, playbackRate)) : 1
         self.isShuffled = isShuffled
         self.repeatMode = repeatMode
         self.isFavorite = isFavorite
         self.browserTabIndex = browserTabIndex
         self.browserWindowID = browserWindowID
+        self.appName = appName
+        self.isFromMediaRemote = isFromMediaRemote
     }
 }
 
@@ -90,9 +115,14 @@ public enum PlaybackTime {
 public struct AudioVisualizerModel: Equatable, Sendable {
     public private(set) var bars: [Double] = Array(repeating: 0.15, count: 5)
     public init() {}
-    public mutating func advance(at time: TimeInterval, isPlaying: Bool) {
-        bars = (0..<5).map { index in
+
+    public static func barHeights(at time: TimeInterval, isPlaying: Bool) -> [Double] {
+        (0..<5).map { index in
             isPlaying ? 0.2 + abs(sin(time * (3.1 + Double(index) * 0.43) + Double(index))) * 0.8 : 0.15
         }
+    }
+
+    public mutating func advance(at time: TimeInterval, isPlaying: Bool) {
+        bars = Self.barHeights(at: time, isPlaying: isPlaying)
     }
 }

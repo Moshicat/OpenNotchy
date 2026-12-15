@@ -13,9 +13,9 @@ public struct MediaAudioDashboardView: View {
     @ObservedObject private var settings: SettingsStore
     @State private var floatingPlayer: NSPanel?
 
-    public init(islandState: IslandState, settings: SettingsStore) {
+    public init(islandState: IslandState, settings: SettingsStore, nowPlayingService: NowPlayingService? = nil) {
         _settings = ObservedObject(wrappedValue: settings)
-        _nowPlaying = StateObject(wrappedValue: NowPlayingService(islandState: islandState))
+        _nowPlaying = StateObject(wrappedValue: nowPlayingService ?? NowPlayingService(islandState: islandState))
         _lyrics = StateObject(wrappedValue: SyncedLyricsService())
         _devices = StateObject(wrappedValue: AudioDeviceSwitcher())
         _airPods = StateObject(wrappedValue: AirPodsManager(islandState: islandState))
@@ -31,7 +31,7 @@ public struct MediaAudioDashboardView: View {
                 if settings.enableSyncedLyrics { lyricsPanel }
                 audioDevicesPanel
                 SoundMixerView(service: mixer)
-                Text("Music controls require Automation access. Browser controls also require “Allow JavaScript from Apple Events” in the browser's developer settings. Browser next/previous skips 30 seconds.")
+                Text("System-wide Now Playing works automatically with Apple Music, Spotify, browsers, and media apps.")
                     .font(.caption2).foregroundStyle(NotchTheme.tertiaryText)
             }.padding(16)
         }
@@ -150,17 +150,23 @@ public struct NowPlayingCard: View {
                     artwork(track).frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.title).font(.headline).lineLimit(1)
-                        Text(track.artist.isEmpty ? track.source.applicationName : track.artist)
+                        Text(track.artist.isEmpty ? track.displaySourceName : track.artist)
                             .font(.caption).foregroundStyle(NotchTheme.secondaryText).lineLimit(1)
                         Text(track.album).font(.caption2).foregroundStyle(NotchTheme.tertiaryText).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    HStack(alignment: .center, spacing: 2) {
-                        ForEach(0..<5, id: \.self) { index in
-                            Capsule().fill(NotchTheme.accentGreen)
-                                .frame(width: 3, height: CGFloat(service.visualizer.bars[index]) * 22)
-                        }
-                    }.frame(width: 24, height: 24).animation(.linear(duration: 0.23), value: service.visualizer)
+                    TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !(service.track?.isPlaying ?? false))) { timeline in
+                        let heights = AudioVisualizerModel.barHeights(
+                            at: timeline.date.timeIntervalSinceReferenceDate,
+                            isPlaying: service.track?.isPlaying ?? false
+                        )
+                        HStack(alignment: .center, spacing: 2) {
+                            ForEach(0..<5, id: \.self) { index in
+                                Capsule().fill(NotchTheme.accentGreen)
+                                    .frame(width: 3, height: CGFloat(heights[index]) * 22)
+                            }
+                        }.frame(width: 24, height: 24)
+                    }
                     if let popOut {
                         Button(action: popOut) { Image(systemName: "pip.enter") }
                             .buttonStyle(.plain).help("Open floating player")
@@ -181,20 +187,13 @@ public struct NowPlayingCard: View {
                     }.font(.caption2.monospacedDigit()).foregroundStyle(NotchTheme.tertiaryText)
                 }
                 HStack(spacing: 18) {
-                    if track.source.isBrowser {
-                        Menu {
-                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { rate in
-                                Button("\(rate, specifier: "%g")×") { Task { await service.setPlaybackRate(rate) } }
-                            }
-                        } label: { Text("\(track.playbackRate, specifier: "%g")×").font(.caption.monospacedDigit()) }
-                            .menuStyle(.borderlessButton).frame(width: 52)
-                    } else {
+                    if track.source == .music || track.source == .spotify {
                         control("shuffle", active: track.isShuffled) { await service.toggleShuffle() }
                     }
                     control("backward.fill") { await service.previous() }
                     control(track.isPlaying ? "pause.fill" : "play.fill", large: true) { await service.togglePlayPause() }
                     control("forward.fill") { await service.next() }
-                    if !track.source.isBrowser {
+                    if track.source == .music || track.source == .spotify {
                         control(track.repeatMode == .one ? "repeat.1" : "repeat", active: track.repeatMode != .off) { await service.cycleRepeat() }
                     }
                     if track.source == .music {
@@ -222,7 +221,9 @@ public struct NowPlayingCard: View {
     }
 
     @ViewBuilder private func artwork(_ track: NowPlayingTrack) -> some View {
-        if let url = track.artworkURL {
+        if let data = track.artworkData, let image = NSImage(data: data) {
+            Image(nsImage: image).resizable().scaledToFill()
+        } else if let url = track.artworkURL {
             if url.isFileURL, let image = NSImage(contentsOf: url) {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {

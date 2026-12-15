@@ -6,39 +6,71 @@ import OpenNotchyCore
 @MainActor
 public final class NowPlayingService: ObservableObject {
     public typealias ScriptRunner = (String) async -> ShellResult
+
     @Published public private(set) var track: NowPlayingTrack?
-    @Published public private(set) var visualizer = AudioVisualizerModel()
     @Published public private(set) var errorMessage: String?
+
     private weak var islandState: IslandState?
+    private let mediaRemote: MediaRemoteBridge
     private let runScript: ScriptRunner
     private var pollingTask: Task<Void, Never>?
-    private var observers: [NSObjectProtocol] = []
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
     private var isRefreshing = false
     private var revision = 0
-    private let artworkDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("OpenNotchy-Artwork-\(UUID().uuidString)", isDirectory: true)
-    public static let liveActivityID = "media.now-playing"
+    private var automationDeniedSources: Set<MediaSource> = []
+    private let artworkDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("OpenNotchy-Artwork-\(UUID().uuidString)", isDirectory: true)
 
-    public init(islandState: IslandState? = nil,
-                scriptRunner: @escaping ScriptRunner = { await ShellRunner.runAppleScript($0) }) {
+    public static let liveActivityID = "media.now-playing"
+    private static let automationHint = "Grant Automation access for OpenNotchy in System Settings → Privacy & Security → Automation."
+
+    public init(
+        islandState: IslandState? = nil,
+        mediaRemote: MediaRemoteBridge = .shared,
+        scriptRunner: @escaping ScriptRunner = { await ShellRunner.runAppleScript($0) }
+    ) {
         self.islandState = islandState
+        self.mediaRemote = mediaRemote
         self.runScript = scriptRunner
     }
 
     public func start() {
         guard pollingTask == nil else { return }
-        for name in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
-            observers.append(DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name(name), object: nil, queue: .main
-            ) { [weak self] _ in Task { @MainActor in await self?.refresh() } })
+
+        if mediaRemote.isAvailable {
+            mediaRemote.registerForNotifications(on: .main)
+            let mrNames = [
+                MediaRemoteBridge.nowPlayingInfoDidChangeNotification,
+                MediaRemoteBridge.isPlayingDidChangeNotification,
+                MediaRemoteBridge.nowPlayingApplicationDidChangeNotification
+            ]
+            for name in mrNames {
+                notificationObservers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                        Task { @MainActor in await self?.refresh() }
+                    }
+                )
+            }
         }
+
+        for name in ["com.apple.Music.playerInfo", "com.spotify.client.PlaybackStateChanged"] {
+            distributedObservers.append(
+                DistributedNotificationCenter.default().addObserver(
+                    forName: Notification.Name(name), object: nil, queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in await self?.refresh() }
+                }
+            )
+        }
+
+        // Low-frequency sync loop (every 4s) for elapsed time and fallback when MediaRemote is silent.
+        // Visualizer animation is driven purely in SwiftUI via TimelineView with zero @Published mutations.
         pollingTask = Task { [weak self] in
-            var ticks = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                if ticks % 8 == 0 { await self.refresh() }
-                self.visualizer.advance(at: Date.timeIntervalSinceReferenceDate, isPlaying: self.track?.isPlaying == true)
-                ticks += 1
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                await self.refresh()
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
             }
         }
     }
@@ -46,25 +78,36 @@ public final class NowPlayingService: ObservableObject {
     public func stop() {
         pollingTask?.cancel()
         pollingTask = nil
-        observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
-        observers = []
+        notificationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        notificationObservers = []
+        distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        distributedObservers = []
+        if mediaRemote.isAvailable {
+            mediaRemote.unregisterForNotifications()
+        }
         islandState?.removeLiveActivity(id: Self.liveActivityID)
     }
 
     deinit {
         pollingTask?.cancel()
-        observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        notificationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        distributedObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
         try? FileManager.default.removeItem(at: artworkDirectory)
     }
 
     public func update(_ value: NowPlayingTrack?) {
         revision += 1
-        track = value
+        if track != value {
+            track = value
+        }
         if let value, value.isPlaying {
             islandState?.upsertLiveActivity(LiveActivityItem(
-                id: Self.liveActivityID, sourceTab: .media, title: value.title,
-                subtitle: value.artist, systemImage: "waveform",
-                badgeText: value.source.applicationName,
+                id: Self.liveActivityID,
+                sourceTab: .media,
+                title: value.title,
+                subtitle: value.artist,
+                systemImage: "waveform",
+                badgeText: value.displaySourceName,
                 progress: value.duration > 0 ? min(1, value.position / value.duration) : nil,
                 priority: 50
             ))
@@ -78,77 +121,133 @@ public final class NowPlayingService: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
         let currentRevision = revision
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-        var candidates: [NowPlayingTrack] = []
-        for source in MediaSource.allCases where running.contains(source.bundleIdentifier) {
-            if source.isBrowser {
-                if let result = await browserTrack(source: source) { candidates.append(result) }
-            } else {
-                let result = await runScript(Self.nativeQuery(source: source))
-                if result.succeeded, var value = Self.parseNative(result.stdout, source: source) {
-                    if source == .music {
-                        if track?.id == value.id { value.artworkURL = track?.artworkURL }
-                        else { value.artworkURL = await musicArtwork() }
-                    }
-                    candidates.append(value)
+
+        // 1. Primary path: MediaRemote (in-process, zero subprocesses, works system-wide for Music, Spotify, browsers, VLC, etc.)
+        if mediaRemote.isAvailable {
+            if let info = await mediaRemote.fetchNowPlayingInfo(on: .main) {
+                let isPlaying = await mediaRemote.fetchIsPlaying(on: .main)
+                if let parsed = MediaRemoteBridge.parseNowPlayingInfo(info, isPlayingOverride: isPlaying) {
+                    guard currentRevision == revision, !Task.isCancelled else { return }
+                    errorMessage = nil
+                    update(parsed)
+                    return
                 }
             }
         }
+
+        // 2. Optional lightweight fallback: native Music / Spotify AppleScript ONLY if running and not denied (-1743).
+        // Never spawns per-tab browser AppleScript loops.
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        var candidates: [NowPlayingTrack] = []
+        for source in [MediaSource.music, MediaSource.spotify]
+            where running.contains(source.bundleIdentifier) && !automationDeniedSources.contains(source) {
+            let result = await runScript(Self.nativeQuery(source: source))
+            if result.succeeded, var value = Self.parseNative(result.stdout, source: source) {
+                if source == .music {
+                    if track?.id == value.id { value.artworkURL = track?.artworkURL }
+                    else { value.artworkURL = await musicArtwork() }
+                }
+                candidates.append(value)
+            } else if Self.isAutomationDenied(result.stderr) {
+                automationDeniedSources.insert(source)
+                errorMessage = Self.automationHint
+            }
+        }
+
         guard currentRevision == revision, !Task.isCancelled else { return }
+        if !candidates.isEmpty {
+            errorMessage = nil
+        }
         let playing = candidates.filter(\.isPlaying)
         let preferred = playing.first(where: { $0.id == track?.id }) ?? playing.first
         update(preferred ?? candidates.first(where: { $0.id == track?.id }) ?? candidates.first)
     }
 
-    public func togglePlayPause() async { await command(native: "playpause", javascript: "v.paused ? v.play() : v.pause()") }
-    public func next() async { await command(native: "next track", javascript: "v.currentTime = Math.min(v.duration || v.currentTime + 30, v.currentTime + 30)") }
-    public func previous() async { await command(native: "previous track", javascript: "v.currentTime = Math.max(0, v.currentTime - 30)") }
+    public func togglePlayPause() async {
+        if let track, track.isFromMediaRemote, mediaRemote.isAvailable {
+            mediaRemote.sendCommand(.togglePlayPause)
+            await scheduleMediaRemoteSync()
+            return
+        }
+        await nativeCommand("playpause")
+    }
+
+    public func next() async {
+        if let track, track.isFromMediaRemote, mediaRemote.isAvailable {
+            mediaRemote.sendCommand(.nextTrack)
+            await scheduleMediaRemoteSync()
+            return
+        }
+        await nativeCommand("next track")
+    }
+
+    public func previous() async {
+        if let track, track.isFromMediaRemote, mediaRemote.isAvailable {
+            mediaRemote.sendCommand(.previousTrack)
+            await scheduleMediaRemoteSync()
+            return
+        }
+        await nativeCommand("previous track")
+    }
 
     public func seek(to seconds: TimeInterval) async {
         guard seconds.isFinite, let track else { return }
         let value = max(0, track.duration > 0 ? min(seconds, track.duration) : seconds)
-        await command(native: "set player position to \(value)", javascript: "v.currentTime = \(value)")
-    }
-
-    public func setPlaybackRate(_ rate: Double) async {
-        guard rate.isFinite, track?.source.isBrowser == true else { return }
-        await command(native: "", javascript: "v.playbackRate = \(min(2, max(0.5, rate)))")
+        if track.isFromMediaRemote, mediaRemote.isAvailable {
+            mediaRemote.setElapsedTime(value)
+            var updated = track
+            updated.position = value
+            update(updated)
+            await scheduleMediaRemoteSync()
+            return
+        }
+        await nativeCommand("set player position to \(value)")
     }
 
     public func toggleShuffle() async {
-        guard let track, !track.source.isBrowser else { return }
+        guard let track, track.source == .music || track.source == .spotify else { return }
         let property = track.source == .spotify ? "shuffling" : "shuffle enabled"
-        await command(native: "set \(property) to \(track.isShuffled ? "false" : "true")")
+        await nativeCommand("set \(property) to \(track.isShuffled ? "false" : "true")")
     }
 
     public func cycleRepeat() async {
-        guard let track, !track.source.isBrowser else { return }
+        guard let track, track.source == .music || track.source == .spotify else { return }
         if track.source == .spotify {
-            await command(native: "set repeating to \(track.repeatMode == .off ? "true" : "false")")
+            await nativeCommand("set repeating to \(track.repeatMode == .off ? "true" : "false")")
         } else {
             let next: MediaRepeatMode = track.repeatMode == .off ? .all : track.repeatMode == .all ? .one : .off
-            await command(native: "set song repeat to \(next.rawValue)")
+            await nativeCommand("set song repeat to \(next.rawValue)")
         }
     }
 
     public func toggleFavorite() async {
         guard let track, track.source == .music else { return }
-        await command(native: "set \(Self.favoriteProperty) of current track to \(track.isFavorite ? "false" : "true")")
+        await nativeCommand("set \(Self.favoriteProperty) of current track to \(track.isFavorite ? "false" : "true")")
     }
 
-    private func command(native: String, javascript: String = "") async {
-        guard let track else { return }
-        let script: String
-        if track.source.isBrowser {
-            guard let window = track.browserWindowID, let tab = track.browserTabIndex else { return }
-            let js = "(function(){var vs=Array.from(document.querySelectorAll('video,audio'));var v=vs.find(x=>!x.paused&&!x.ended)||vs.find(x=>x.currentTime>0)||vs[0];if(v){\(javascript);return 'ok';}return '';})()"
-            script = Self.browserScript(source: track.source, window: window, tab: tab, javascript: js)
-        } else {
-            script = "tell application \(Self.quote(track.source.applicationName)) to \(native)"
-        }
-        let result = await runScript(script)
-        errorMessage = result.succeeded ? nil : result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func scheduleMediaRemoteSync() async {
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        guard !Task.isCancelled else { return }
         await refresh()
+    }
+
+    private func nativeCommand(_ command: String) async {
+        guard let track, track.source == .music || track.source == .spotify else { return }
+        let script = "tell application \(Self.quote(track.source.applicationName)) to \(command)"
+        let result = await runScript(script)
+        if result.succeeded {
+            errorMessage = nil
+        } else if Self.isAutomationDenied(result.stderr) {
+            automationDeniedSources.insert(track.source)
+            errorMessage = Self.automationHint
+        } else {
+            errorMessage = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        await refresh()
+    }
+
+    public static func isAutomationDenied(_ stderr: String) -> Bool {
+        stderr.contains("-1743") || stderr.localizedCaseInsensitiveContains("not authorized to send apple events")
     }
 
     private static func quote(_ text: String) -> String {
@@ -182,45 +281,20 @@ public final class NowPlayingService: ObservableObject {
         let parts = output.trimmingCharacters(in: .newlines).components(separatedBy: "\u{1f}")
         guard parts.count >= 11, !parts[1].isEmpty else { return nil }
         let repeatMode: MediaRepeatMode = parts[9] == "true" ? .all : MediaRepeatMode(rawValue: parts[9]) ?? .off
-        return NowPlayingTrack(id: source.rawValue + ":" + parts[0], title: parts[1], artist: parts[2], album: parts[3],
-                               duration: Double(parts[4]) ?? 0, position: Double(parts[5]) ?? 0,
-                               isPlaying: parts[6] == "playing", source: source, artworkURL: URL(string: parts[7]),
-                               isShuffled: parts[8] == "true", repeatMode: repeatMode, isFavorite: parts[10] == "true")
-    }
-
-    private func browserTrack(source: MediaSource) async -> NowPlayingTrack? {
-        let listing = await runScript("""
-        tell application \(Self.quote(source.applicationName))
-            set output to ""
-            repeat with w in windows
-                repeat with i from 1 to count of tabs of w
-                    set output to output & (id of w as text) & ":" & (i as text) & linefeed
-                end repeat
-            end repeat
-            return output
-        end tell
-        """)
-        guard listing.succeeded else { return nil }
-        var pausedTrack: NowPlayingTrack?
-        for line in listing.stdout.split(whereSeparator: \.isNewline) {
-            let values = line.split(separator: ":").compactMap { Int($0) }
-            guard values.count == 2 else { continue }
-            let retainPaused = track?.source == source && track?.browserWindowID == values[0] && track?.browserTabIndex == values[1]
-            let js = """
-            (function(){var vs=Array.from(document.querySelectorAll('video,audio'));var v=vs.find(x=>!x.paused&&!x.ended)\(retainPaused ? "||vs.find(x=>x.currentTime>0)" : "");if(!v)return '';var m=navigator.mediaSession&&navigator.mediaSession.metadata;return JSON.stringify({title:(m&&m.title)||document.title,artist:(m&&m.artist)||location.hostname,album:(m&&m.album)||'',duration:isFinite(v.duration)?v.duration:0,position:v.currentTime,rate:v.playbackRate,playing:!v.paused&&!v.ended,artwork:m&&m.artwork&&m.artwork[0]?m.artwork[0].src:null});})()
-            """
-            let result = await runScript(Self.browserScript(source: source, window: values[0], tab: values[1], javascript: js))
-            guard result.succeeded, let data = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
-                  let value = try? JSONDecoder().decode(BrowserTrack.self, from: data) else { continue }
-            let candidate = NowPlayingTrack(id: "\(source.rawValue):\(values[0]):\(values[1]):\(value.title)",
-                                   title: value.title, artist: value.artist, album: value.album,
-                                   duration: value.duration, position: value.position, isPlaying: value.playing,
-                                   source: source, artworkURL: value.artwork.flatMap(URL.init(string:)),
-                                   playbackRate: value.rate, browserTabIndex: values[1], browserWindowID: values[0])
-            if candidate.isPlaying { return candidate }
-            pausedTrack = candidate
-        }
-        return pausedTrack
+        return NowPlayingTrack(
+            id: source.rawValue + ":" + parts[0],
+            title: parts[1],
+            artist: parts[2],
+            album: parts[3],
+            duration: Double(parts[4]) ?? 0,
+            position: Double(parts[5]) ?? 0,
+            isPlaying: parts[6] == "playing",
+            source: source,
+            artworkURL: URL(string: parts[7]),
+            isShuffled: parts[8] == "true",
+            repeatMode: repeatMode,
+            isFavorite: parts[10] == "true"
+        )
     }
 
     private func musicArtwork() async -> URL? {
@@ -244,24 +318,5 @@ public final class NowPlayingService: ObservableObject {
         end try
         """)
         return result.succeeded && result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "ok" ? url : nil
-    }
-
-    private static func browserScript(source: MediaSource, window: Int, tab: Int, javascript: String) -> String {
-        let target = "tab \(tab) of window id \(window)"
-        let action = source == .safari
-            ? "do JavaScript \(quote(javascript)) in \(target)"
-            : "execute \(target) javascript \(quote(javascript))"
-        return "tell application \(quote(source.applicationName)) to \(action)"
-    }
-
-    private struct BrowserTrack: Decodable {
-        let title: String
-        let artist: String
-        let album: String
-        let duration: Double
-        let position: Double
-        let rate: Double
-        let playing: Bool
-        let artwork: String?
     }
 }

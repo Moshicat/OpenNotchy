@@ -75,8 +75,9 @@ public final class SoundMixerService: ObservableObject {
 
     public func refresh() {
         let previous = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-        let knownAudioApps: Set<String> = Set(MediaSource.allCases.map(\.bundleIdentifier))
-            .union(["com.apple.QuickTimePlayerX", "org.videolan.vlc", "com.hnc.Discord", "com.tinyspeck.slackmacgap"])
+        let knownAudioApps: Set<String> = Set(
+            MediaSource.allCases.map(\.bundleIdentifier).filter { !$0.isEmpty }
+        ).union(["com.apple.QuickTimePlayerX", "org.videolan.vlc", "com.hnc.Discord", "com.tinyspeck.slackmacgap"])
         let apps = NSWorkspace.shared.runningApplications.filter {
             $0.processIdentifier != ProcessInfo.processInfo.processIdentifier &&
                 $0.activationPolicy == .regular &&
