@@ -16,6 +16,8 @@ public final class NotchWindowController<Content: View>: NSWindowController {
     private var cancellables: Set<AnyCancellable> = []
     private var preferredScreen: NSScreen?
     private var pointerInsideActiveIsland: Bool = false
+    private var lastOutsideMoveCheckUptime: TimeInterval = 0
+    private static let outsideMoveThrottleInterval: TimeInterval = 1.0 / 45.0
 
     public var currentLayout: NotchLayoutMetrics {
         layoutStore.layout
@@ -146,7 +148,10 @@ public final class NotchWindowController<Content: View>: NSWindowController {
             .receive(on: RunLoop.main)
             .sink { [weak self] mode in
                 guard let self else { return }
-                self.notchPanel?.allowsKeyStatus = (mode == .expanded)
+                let shouldAllowKey = (mode == .expanded)
+                if let panel = self.notchPanel, panel.allowsKeyStatus != shouldAllowKey {
+                    panel.allowsKeyStatus = shouldAllowKey
+                }
                 self.syncMouseInteraction(at: NSEvent.mouseLocation)
             }
             .store(in: &cancellables)
@@ -182,8 +187,9 @@ public final class NotchWindowController<Content: View>: NSWindowController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updateLayout()
+            guard let self else { return }
+            self.runOnMainActor {
+                self.updateLayout()
             }
         }
         monitorBox.addNotificationToken(token)
@@ -193,45 +199,65 @@ public final class NotchWindowController<Content: View>: NSWindowController {
         monitorBox.removeEventMonitors()
 
         if let globalMove = NSEvent.addGlobalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handlePointerMoved(to: NSEvent.mouseLocation)
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged],
+            handler: { [weak self] _ in
+                guard let self else { return }
+                self.runOnMainActor {
+                    self.handlePointerMoved(to: NSEvent.mouseLocation)
+                }
             }
-        } {
+        ) {
             monitorBox.addEventMonitor(globalMove)
         }
 
         if let localMove = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
-        ) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.handlePointerMoved(to: NSEvent.mouseLocation)
+            matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged],
+            handler: { [weak self] event in
+                if let self {
+                    self.runOnMainActor {
+                        self.handlePointerMoved(to: NSEvent.mouseLocation)
+                    }
+                }
+                return event
             }
-            return event
-        } {
+        ) {
             monitorBox.addEventMonitor(localMove)
         }
 
         if let globalClick = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.handlePointerClicked(at: NSEvent.mouseLocation)
+            matching: [.leftMouseDown, .rightMouseDown],
+            handler: { [weak self] _ in
+                guard let self else { return }
+                self.runOnMainActor {
+                    self.handlePointerClicked(at: NSEvent.mouseLocation)
+                }
             }
-        } {
+        ) {
             monitorBox.addEventMonitor(globalClick)
         }
 
         if let localClick = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.handlePointerClicked(at: NSEvent.mouseLocation)
+            matching: [.leftMouseDown, .rightMouseDown],
+            handler: { [weak self] event in
+                if let self {
+                    self.runOnMainActor {
+                        self.handlePointerClicked(at: NSEvent.mouseLocation)
+                    }
+                }
+                return event
             }
-            return event
-        } {
+        ) {
             monitorBox.addEventMonitor(localClick)
+        }
+    }
+
+    nonisolated private func runOnMainActor(_ action: @MainActor @escaping () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(action)
+        } else {
+            Task { @MainActor in
+                action()
+            }
         }
     }
 
@@ -245,6 +271,13 @@ public final class NotchWindowController<Content: View>: NSWindowController {
     }
 
     private func handlePointerMoved(to location: NSPoint) {
+        if !pointerInsideActiveIsland {
+            let now = ProcessInfo.processInfo.systemUptime
+            if (now - lastOutsideMoveCheckUptime) < Self.outsideMoveThrottleInterval {
+                return
+            }
+            lastOutsideMoveCheckUptime = now
+        }
         syncMouseInteraction(at: location)
     }
 
@@ -257,7 +290,10 @@ public final class NotchWindowController<Content: View>: NSWindowController {
 
     private func syncMouseInteraction(at location: NSPoint) {
         let inside = activeHitRect().contains(location)
-        notchPanel?.ignoresMouseEvents = !inside
+        let shouldIgnoreMouse = !inside
+        if let panel = notchPanel, panel.ignoresMouseEvents != shouldIgnoreMouse {
+            panel.ignoresMouseEvents = shouldIgnoreMouse
+        }
 
         if inside != pointerInsideActiveIsland {
             pointerInsideActiveIsland = inside

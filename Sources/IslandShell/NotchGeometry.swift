@@ -89,6 +89,8 @@ public struct NotchLayoutMetrics: Equatable, Sendable {
     public let placement: ResolvedPlacement
     public let scale: CGFloat
     public let screenFrame: CGRect
+    public let hardwareNotchHeight: CGFloat
+    public let hardwareNotchWidth: CGFloat
     public let collapsedRect: CGRect
     public let collapsedWithActivityRect: CGRect
     public let peekRect: CGRect
@@ -101,6 +103,8 @@ public struct NotchLayoutMetrics: Equatable, Sendable {
         placement: ResolvedPlacement,
         scale: CGFloat,
         screenFrame: CGRect,
+        hardwareNotchHeight: CGFloat = 0,
+        hardwareNotchWidth: CGFloat = 0,
         collapsedRect: CGRect,
         collapsedWithActivityRect: CGRect,
         peekRect: CGRect,
@@ -112,6 +116,8 @@ public struct NotchLayoutMetrics: Equatable, Sendable {
         self.placement = placement
         self.scale = scale
         self.screenFrame = screenFrame
+        self.hardwareNotchHeight = hardwareNotchHeight
+        self.hardwareNotchWidth = hardwareNotchWidth
         self.collapsedRect = collapsedRect
         self.collapsedWithActivityRect = collapsedWithActivityRect
         self.peekRect = peekRect
@@ -215,6 +221,14 @@ public enum NotchGeometry {
             height: defaultNotchHeight
         )
 
+        let hardwareNotchHeight: CGFloat = placement == .hardwareNotch
+            ? max(physicalNotch.height, 34)
+            : 0
+        let hardwareNotchWidth: CGFloat = placement == .hardwareNotch
+            ? max(physicalNotch.width, 185)
+            : 0
+        let notchTopInset = hardwareNotchHeight
+
         let collapsedSize: CGSize
         switch placement {
         case .hardwareNotch:
@@ -238,9 +252,12 @@ public enum NotchGeometry {
             topY: topEdgeY
         )
 
+        let collapsedActivityBaseWidth = placement == .hardwareNotch
+            ? max(collapsedSize.width, hardwareNotchWidth)
+            : collapsedSize.width
         let collapsedActivitySize = clampedSize(
             CGSize(
-                width: collapsedSize.width + (collapsedActivityWingWidth * scale),
+                width: collapsedActivityBaseWidth + (collapsedActivityWingWidth * scale),
                 height: collapsedSize.height
             ),
             maxWidth: maxWidth,
@@ -252,13 +269,13 @@ public enum NotchGeometry {
             topY: topEdgeY
         )
 
-        let minHeight = placement == .hardwareNotch ? physicalNotch.height : floatingPillSize.height
+        let minHeight = placement == .hardwareNotch ? hardwareNotchHeight : floatingPillSize.height
         let minWidth = collapsedSize.width
 
         let peekSize = clampedSize(
             CGSize(
                 width: max(minWidth, basePeekSize.width * scale),
-                height: max(minHeight, basePeekSize.height * scale)
+                height: max(minHeight, (basePeekSize.height * scale) + notchTopInset)
             ),
             maxWidth: maxWidth,
             maxHeight: maxHeight
@@ -272,7 +289,7 @@ public enum NotchGeometry {
         let hudSize = clampedSize(
             CGSize(
                 width: max(minWidth, baseHUDSize.width * scale),
-                height: max(minHeight, baseHUDSize.height * scale)
+                height: max(minHeight, (baseHUDSize.height * scale) + notchTopInset)
             ),
             maxWidth: maxWidth,
             maxHeight: maxHeight
@@ -286,7 +303,7 @@ public enum NotchGeometry {
         let expandedSize = clampedSize(
             CGSize(
                 width: max(minWidth, baseExpandedSize.width * scale),
-                height: max(minHeight, baseExpandedSize.height * scale)
+                height: max(minHeight, (baseExpandedSize.height * scale) + notchTopInset)
             ),
             maxWidth: maxWidth,
             maxHeight: maxHeight
@@ -319,6 +336,8 @@ public enum NotchGeometry {
             placement: placement,
             scale: scale,
             screenFrame: screenFrame,
+            hardwareNotchHeight: hardwareNotchHeight,
+            hardwareNotchWidth: hardwareNotchWidth,
             collapsedRect: collapsedRect,
             collapsedWithActivityRect: collapsedWithActivityRect,
             peekRect: peekRect,
